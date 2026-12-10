@@ -1,7 +1,6 @@
 name: Builder
 
 env:
-  BUILD_ARGS: "--test"
   MONITORED_FILES: "build.yaml config.yaml Dockerfile rootfs"
 
 on:
@@ -45,17 +44,23 @@ jobs:
           echo "Changed files: ${ALL_CHANGED_FILES}"
 
           declare -a changed_addons
-          for addon in ${{ steps.addons.outputs.addons }}; do
-            if [[ "${ALL_CHANGED_FILES}" =~ $addon ]]; then
-              for file in ${{ env.MONITORED_FILES }}; do
-                  if [[ "${ALL_CHANGED_FILES}" =~ $addon/$file ]]; then
-                    if [[ ! "${changed_addons[@]}" =~ $addon ]]; then
-                      changed_addons+=("\"${addon}\",");
+          if [[ " ${ALL_CHANGED_FILES} " == *" .github/workflows/builder.yaml "* ]]; then
+            for addon in ${{ steps.addons.outputs.addons }}; do
+              changed_addons+=("\"${addon}\",")
+            done
+          else
+            for addon in ${{ steps.addons.outputs.addons }}; do
+              if [[ "${ALL_CHANGED_FILES}" =~ $addon ]]; then
+                for file in ${{ env.MONITORED_FILES }}; do
+                    if [[ "${ALL_CHANGED_FILES}" =~ $addon/$file ]]; then
+                      if [[ ! "${changed_addons[@]}" =~ $addon ]]; then
+                        changed_addons+=("\"${addon}\",");
+                      fi
                     fi
-                  fi
-              done
-            fi
-          done
+                done
+              fi
+            done
+          fi
 
           changed=$(echo ${changed_addons[@]} | rev | cut -c 2- | rev)
 
@@ -68,15 +73,17 @@ jobs:
           fi
   build:
     needs: init
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     if: needs.init.outputs.changed == 'true'
     name: Build ${{ matrix.arch }} ${{ matrix.addon }} add-on
     strategy:
+      fail-fast: false
       matrix:
         addon: ${{ fromJson(needs.init.outputs.changed_addons) }}
         arch: ["aarch64", "amd64"]
     permissions:
       contents: read
+      id-token: write
       packages: write
 
     steps:
@@ -89,38 +96,110 @@ jobs:
         with:
           path: "./${{ matrix.addon }}"
 
-      - name: Check if add-on should be built
-        id: check
+      - name: Prepare image metadata
+        id: metadata
+        env:
+          ADDON_IMAGE: ${{ steps.info.outputs.image }}
+          ADDON_ARCHITECTURES: ${{ steps.info.outputs.architectures }}
+          ADDON_NAME: ${{ steps.info.outputs.name }}
+          ADDON_DESCRIPTION: ${{ steps.info.outputs.description }}
+          ADDON_URL: ${{ steps.info.outputs.url }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          if [[ "${{ steps.info.outputs.image }}" == "null" ]]; then
-            echo "Image property is not defined, skipping build"
-            echo "build_arch=false" >> $GITHUB_OUTPUT;
-          elif [[ "${{ steps.info.outputs.architectures }}" =~ ${{ matrix.arch }} ]]; then
-            echo "build_arch=true" >> $GITHUB_OUTPUT;
-            echo "image=$(echo ${{ steps.info.outputs.image }} | cut -d'/' -f3)" >> $GITHUB_OUTPUT;
-            if [[ -z "${{ github.head_ref }}" ]] && [[ "${{ github.event_name }}" == "push" ]]; then
-                echo "BUILD_ARGS=" >> $GITHUB_ENV;
-            fi
+          if jq -e --arg arch "${ARCH}" 'index($arch) != null' <<< "${ADDON_ARCHITECTURES}" > /dev/null; then
+            echo "build_arch=true" >> "$GITHUB_OUTPUT"
           else
-            echo "${{ matrix.arch }} is not a valid arch for ${{ matrix.addon }}, skipping build";
-            echo "build_arch=false" >> $GITHUB_OUTPUT;
+            echo "Architecture ${ARCH} is not supported; skipping build."
+            echo "build_arch=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Login to GitHub Container Registry
-        if: env.BUILD_ARGS != '--test'
-        uses: docker/login-action@v4.4.0
-        with:
-          username: hmueller01
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          image_name="${ADDON_IMAGE##*/}"
+          image_name="${image_name//\{arch\}/}"
+          image_name="${image_name#-}"
+          image_name="${image_name%-}"
+          registry_prefix="${ADDON_IMAGE%/*}"
+          if [[ "${registry_prefix}" != */* ]]; then
+            registry_prefix="docker.io/${registry_prefix}"
+          fi
+          echo "image_name=${image_name}" >> "$GITHUB_OUTPUT"
+          echo "registry_prefix=${registry_prefix}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "labels<<EOF"
+            printf 'io.hass.type=addon\nio.hass.name=%s\nio.hass.description=%s\n' \
+              "${ADDON_NAME}" "${ADDON_DESCRIPTION}"
+            if [[ -n "${ADDON_URL}" && "${ADDON_URL}" != "null" ]]; then
+              printf 'io.hass.url=%s\n' "${ADDON_URL}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build ${{ matrix.addon }} add-on
-        if: steps.check.outputs.build_arch == 'true'
-        uses: home-assistant/builder@2026.06.0
+        if: steps.metadata.outputs.build_arch == 'true'
+        uses: home-assistant/builder/actions/build-image@2026.09.0
         with:
-          args: |
-            ${{ env.BUILD_ARGS }} \
-            --${{ matrix.arch }} \
-            --target /data/${{ matrix.addon }} \
-            --image "${{ steps.check.outputs.image }}" \
-            --docker-hub "hmueller01" \
-            --addon
+          arch: ${{ matrix.arch }}
+          container-registry: docker.io
+          container-registry-username: hmueller01
+          container-registry-password: ${{ secrets.DOCKERHUB_TOKEN || github.token }}
+          context: "./${{ matrix.addon }}"
+          image: ${{ steps.metadata.outputs.registry_prefix }}/${{ matrix.arch }}-${{ steps.metadata.outputs.image_name }}
+          image-tags: |
+            ${{ steps.info.outputs.version }}
+            latest
+          labels: ${{ steps.metadata.outputs.labels }}
+          push: ${{ github.event_name == 'push' }}
+          version: ${{ steps.info.outputs.version }}
+
+  manifest:
+    needs: [init, build]
+    runs-on: ubuntu-latest
+    if: needs.init.outputs.changed == 'true' && github.event_name == 'push'
+    name: Publish ${{ matrix.addon }} multi-arch manifest
+    strategy:
+      fail-fast: false
+      matrix:
+        addon: ${{ fromJson(needs.init.outputs.changed_addons) }}
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.0
+
+      - name: Get information
+        id: info
+        uses: home-assistant/actions/helpers/info@master
+        with:
+          path: "./${{ matrix.addon }}"
+
+      - name: Prepare image metadata
+        id: metadata
+        env:
+          ADDON_IMAGE: ${{ steps.info.outputs.image }}
+        run: |
+          image_name="${ADDON_IMAGE##*/}"
+          image_name="${image_name//\{arch\}/}"
+          image_name="${image_name#-}"
+          image_name="${image_name%-}"
+          registry_prefix="${ADDON_IMAGE%/*}"
+          if [[ "${registry_prefix}" != */* ]]; then
+            registry_prefix="docker.io/${registry_prefix}"
+          fi
+          echo "image_name=${image_name}" >> "$GITHUB_OUTPUT"
+          echo "registry_prefix=${registry_prefix}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish multi-arch manifest
+        uses: home-assistant/builder/actions/publish-multi-arch-manifest@2026.09.0
+        with:
+          architectures: ${{ steps.info.outputs.architectures }}
+          container-registry: docker.io
+          container-registry-username: hmueller01
+          container-registry-password: ${{ secrets.DOCKERHUB_TOKEN || github.token }}
+          image-name: ${{ steps.metadata.outputs.image_name }}
+          image-tags: |
+            ${{ steps.info.outputs.version }}
+            latest
+          registry-prefix: ${{ steps.metadata.outputs.registry_prefix }}
