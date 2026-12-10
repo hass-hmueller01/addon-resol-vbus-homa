@@ -63,9 +63,10 @@ fi
 while true; do
     python3 $resol_vbus_path/resol.py > /dev/shm/resol-vbus.json #< $resol_vbus_path/Testaufzeichnung/ResolServiceCenter_RawData_20200513.log
     [[ $config_debug == true ]] && cat /dev/shm/resol-vbus.json
-    python3 /etc/services.d/resol-vbus/json_mqtt.py < /dev/shm/resol-vbus.json
-    exitcode=$?
-    if [[ $exitcode -ne 0 ]]; then
+    if python3 /etc/services.d/resol-vbus/json_mqtt.py < /dev/shm/resol-vbus.json; then
+        :
+    else
+        exitcode=$?
         bashio::log.error "resol-vbus run: json_mqtt.py failed with exit code $exitcode."
     fi
     [[ $config_debug == true ]] && bashio::log.info "resol-vbus run: Sleeping for $config_refresh seconds."
