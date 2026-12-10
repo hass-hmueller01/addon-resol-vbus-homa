@@ -101,11 +101,18 @@ jobs:
         env:
           ADDON_IMAGE: ${{ steps.info.outputs.image }}
           ADDON_ARCHITECTURES: ${{ steps.info.outputs.architectures }}
+          ADDON_VERSION: ${{ steps.info.outputs.version }}
           ADDON_NAME: ${{ steps.info.outputs.name }}
           ADDON_DESCRIPTION: ${{ steps.info.outputs.description }}
           ADDON_URL: ${{ steps.info.outputs.url }}
           ARCH: ${{ matrix.arch }}
         run: |
+          ADDON_IMAGE=$(jq -r '.' <<< "${ADDON_IMAGE}")
+          ADDON_VERSION=$(jq -r '.' <<< "${ADDON_VERSION}")
+          ADDON_NAME=$(jq -r '.' <<< "${ADDON_NAME}")
+          ADDON_DESCRIPTION=$(jq -r '.' <<< "${ADDON_DESCRIPTION}")
+          ADDON_URL=$(jq -r '.' <<< "${ADDON_URL}")
+
           if jq -e --arg arch "${ARCH}" 'index($arch) != null' <<< "${ADDON_ARCHITECTURES}" > /dev/null; then
             echo "build_arch=true" >> "$GITHUB_OUTPUT"
           else
@@ -123,6 +130,7 @@ jobs:
           fi
           echo "image_name=${image_name}" >> "$GITHUB_OUTPUT"
           echo "registry_prefix=${registry_prefix}" >> "$GITHUB_OUTPUT"
+          echo "version=${ADDON_VERSION}" >> "$GITHUB_OUTPUT"
 
           {
             echo "labels<<EOF"
@@ -145,11 +153,11 @@ jobs:
           context: "./${{ matrix.addon }}"
           image: ${{ steps.metadata.outputs.registry_prefix }}/${{ matrix.arch }}-${{ steps.metadata.outputs.image_name }}
           image-tags: |
-            ${{ steps.info.outputs.version }}
+            ${{ steps.metadata.outputs.version }}
             latest
           labels: ${{ steps.metadata.outputs.labels }}
           push: ${{ github.event_name == 'push' }}
-          version: ${{ steps.info.outputs.version }}
+          version: ${{ steps.metadata.outputs.version }}
 
   manifest:
     needs: [init, build]
@@ -179,7 +187,11 @@ jobs:
         id: metadata
         env:
           ADDON_IMAGE: ${{ steps.info.outputs.image }}
+          ADDON_VERSION: ${{ steps.info.outputs.version }}
         run: |
+          ADDON_IMAGE=$(jq -r '.' <<< "${ADDON_IMAGE}")
+          ADDON_VERSION=$(jq -r '.' <<< "${ADDON_VERSION}")
+
           image_name="${ADDON_IMAGE##*/}"
           image_name="${image_name//\{arch\}/}"
           image_name="${image_name#-}"
@@ -190,6 +202,7 @@ jobs:
           fi
           echo "image_name=${image_name}" >> "$GITHUB_OUTPUT"
           echo "registry_prefix=${registry_prefix}" >> "$GITHUB_OUTPUT"
+          echo "version=${ADDON_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Publish multi-arch manifest
         uses: home-assistant/builder/actions/publish-multi-arch-manifest@2026.09.0
@@ -200,6 +213,6 @@ jobs:
           container-registry-password: ${{ secrets.DOCKERHUB_TOKEN || github.token }}
           image-name: ${{ steps.metadata.outputs.image_name }}
           image-tags: |
-            ${{ steps.info.outputs.version }}
+            ${{ steps.metadata.outputs.version }}
             latest
           registry-prefix: ${{ steps.metadata.outputs.registry_prefix }}

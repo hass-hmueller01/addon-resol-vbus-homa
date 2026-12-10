@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 ### Changed
 - Migrated CI builds to the Home Assistant BuildKit actions
+### Fixed
+- Normalize JSON-encoded add-on metadata before passing image names and version tags to BuildKit
 
 ## [1.0.2] - 2026-12-10
 ### Fixed
