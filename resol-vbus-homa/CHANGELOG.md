@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-10
+### Fixed
+- Log json_mqtt.py failures instead of exiting before reporting the exit code
+
 ## [1.0.1] - 2026-04-19
 ### Changed
 - Replaced deprecated object_id by default_entity_id in homeassistant_config
